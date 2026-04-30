@@ -1,0 +1,2195 @@
+---
+title: "HypnoDeep Paper Julia"
+date: last-modified
+date-format: "YYYY-MM-DD HH:mm"
+author: "Nicolas Volz"
+toc: true
+number-sections: true
+format: 
+  html:
+    code-fold: true
+    theme: simplex
+    fontsize: 1em;
+    embed-resources: true
+    css: "styles.css"
+---
+
+```{r}
+#| warning: false
+#| message: false
+
+rm(list = ls())
+setwd("H:/HypnoDeep/R Code/")
+library(tidyverse)
+library(sjPlot)
+library(emmeans)
+library(gtsummary)
+library(knitr)
+library(kableExtra)
+library(here)
+library(broom)
+library(dplyr)
+
+theme_gtsummary_compact()
+
+a <- haven::read_sav(here("CleanFile_HypnoDeep_inkl_CIS_HGSHS_20250819.sav"))
+
+d <- a
+d <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe, levels = "labels")
+  )
+
+# optional: BMI berechnen, falls du ihn in vars_table1 hast
+d <- d %>%
+  mutate(
+    bmi = ifelse(!is.na(t0_gewicht) & !is.na(t0_groesse) & t0_groesse > 0,
+                 t0_gewicht / ((t0_groesse/100)^2),
+                 NA_real_)
+  )
+
+set_gtsummary_theme(list(
+  `tbl_summary-arg:type` = list(
+    t0_hgshs5g_score ~ "continuous2",
+    t0_cis_score ~ "continuous2"
+  )
+))
+
+```
+
+
+# Table 1
+
+```{r}
+# =========================
+# TABLE 1 – FULL SAMPLE + STRATA
+# =========================
+
+library(tidyverse)
+library(gtsummary)
+library(haven)
+library(knitr)
+library(kableExtra)
+library(effectsize)
+
+# -------------------------
+# 1) Variablen
+# -------------------------
+vars_table1 <- c(
+  "Gruppen_nr",
+  "t0_age", "t0_sex", "t0_sex_and",
+  "t0_groesse", "t0_gewicht", "bmi",
+  "t0_wieviel_pers_haushalt", "t0_partner",
+  "t0_sport", "t0_sport_y",
+  "t0_rauchen", "t0_rauch_y",
+  "t0_alkohol", "t0_alk_haeufig",
+  "t0_abschl", "t0_ausbild",
+  "t0_pss_totalperceivedstress",
+  "t0_bdi_score",
+  "t0_adsk_score",
+  "t0_swe_score",
+  "t0_eq5d5l_index", "t0_eq5d_vas",
+  "t0_vas",
+  "t0_hgshs5g_score",
+  "t0_cis_score"
+)
+
+
+vars_table1 <- c(
+
+  "t0_age", "t0_sex", 
+  "bmi",
+  "t0_bdi_score",
+  "t0_hgshs5g_score",
+  "t0_cis_score"
+)
+
+type_force = list(
+  t0_hgshs5g_score ~ "continuous2",
+  t0_cis_score ~ "continuous2",
+  all_continuous() ~ "continuous2"
+)
+
+vars_cat <- c(
+  "Gruppen_nr", "t0_sex", "t0_sex_and",
+  "t0_partner",
+  "t0_sport", "t0_sport_y",
+  "t0_rauchen", "t0_rauch_y",
+  "t0_alkohol", "t0_alk_haeufig",
+  "t0_abschl", "t0_ausbild"
+)
+
+# -------------------------
+# 2) Datensatz vorbereiten
+# -------------------------
+d_base <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe),
+    across(all_of(vars_cat),
+           ~ if (inherits(., "haven_labelled"))
+             haven::as_factor(.)
+           else .),
+    across(
+      all_of(setdiff(vars_table1, vars_cat)),
+      ~ suppressWarnings(as.numeric(.))
+    ),
+    t0_hgshs5g_score = suppressWarnings(as.numeric(t0_hgshs5g_score)),
+    t0_cis_score     = suppressWarnings(as.numeric(t0_cis_score))
+  )
+
+# optional: Reihenfolge der Gruppen in Tabelle 1a festlegen
+d_base <- d_base %>%
+  mutate(
+    Gruppe = factor(
+      as.character(Gruppe),
+      levels = c("Hypnose", "Kontrolle", "Progressive Muskelentspannung")
+    )
+  )
+
+# -------------------------
+# 3) TABLE 1a – ALL GROUPS
+# -------------------------
+tbl_all_groups <- d_base %>%
+  select(any_of(c("Gruppe", vars_table1))) %>%
+  tbl_summary(
+    by = Gruppe,
+    type = type_force,
+    statistic = list(
+      all_continuous() ~ c(
+        "{mean} ({sd})",
+        "{median} ({p25}, {p75})",
+        "{min}, {max}"
+      )
+    ),
+    digits = list(
+      all_continuous() ~ c(1, 1, 1, 1, 1, 0, 0),
+      all_categorical() ~ c(0, 1)
+    ),
+    missing_text = "Missing values"
+  ) %>%
+  add_overall() %>%
+  add_n() %>%
+  bold_labels() %>%
+  modify_caption(
+    "Baseline characteristics of the full study sample stratified by randomized group."
+  )
+
+tbl_all_groups %>%
+  as_kable_extra() %>%
+  kable_paper() %>%
+  scroll_box(width = "900px", height = "700px")
+
+# -------------------------
+# Hilfsfunktion für Effektstärken
+# kontinuierlich = Cohen's d
+# kategorial = Cramér's V
+# -------------------------
+add_effect_size <- function(data, variable, by, ...) {
+  x <- data[[variable]]
+  g <- data[[by]]
+
+  # fehlende Werte entfernen
+  keep <- !is.na(x) & !is.na(g)
+  x <- x[keep]
+  g <- g[keep]
+
+  # Falls zu wenig Daten
+  if (length(x) == 0 || length(unique(g)) < 2) {
+    return(tibble(`Effect size` = NA_character_))
+  }
+
+  # -------------------------
+  # Kontinuierliche Variablen -> Cohen's d
+  # -------------------------
+  if (is.numeric(x)) {
+    d_res <- tryCatch(
+      effectsize::cohens_d(x ~ g, pooled_sd = TRUE, ci = 0.95),
+      error = function(e) NULL
+    )
+
+    if (is.null(d_res)) {
+      return(tibble(`Effect size` = NA_character_))
+    }
+
+    return(
+      tibble(`Effect size` = paste0("d = ", sprintf("%.2f", d_res$Cohens_d[1])))
+    )
+  }
+
+  # -------------------------
+  # Kategoriale Variablen -> Cramér's V
+  # -------------------------
+  if (is.factor(x) || is.character(x) || inherits(x, "labelled")) {
+    x <- as.factor(x)
+    g <- as.factor(g)
+
+    tab <- table(x, g)
+
+    # nur sinnvoll, wenn mindestens 2x2 Tabelle
+    if (nrow(tab) < 2 || ncol(tab) < 2) {
+      return(tibble(`Effect size` = NA_character_))
+    }
+
+    v_res <- tryCatch(
+      effectsize::cramers_v(tab, ci = 0.95),
+      error = function(e) NULL
+    )
+
+    if (is.null(v_res)) {
+      return(tibble(`Effect size` = NA_character_))
+    }
+
+    return(
+      tibble(`Effect size` = paste0("V = ", sprintf("%.2f", v_res$Cramers_v[1])))
+    )
+  }
+
+  tibble(`Effect size` = NA_character_)
+}
+
+# -------------------------
+# 4) TABLE 1b – CIS split (FULL SAMPLE)
+# -------------------------
+d_cis <- d_base %>%
+  filter(!is.na(t0_cis_score))
+
+median_cis <- median(d_cis$t0_cis_score, na.rm = TRUE)
+
+d_cis <- d_cis %>%
+  mutate(
+    cis_group = factor(
+      ifelse(t0_cis_score > median_cis, "High", "Low"),
+      levels = c("Low", "High")
+    )
+  )
+
+tbl_cis <- d_cis %>%
+  select(any_of(c("cis_group", vars_table1))) %>%
+  tbl_summary(
+    by = cis_group,
+    type = type_force,
+    statistic = list(
+      all_continuous() ~ c(
+        "{mean} ({sd})",
+        "{median} ({p25}, {p75})",
+        "{min}, {max}"
+      )
+    ),
+    digits = list(
+      all_continuous() ~ c(1, 1, 1, 1, 1, 0, 0),
+      all_categorical() ~ c(0, 1)
+    ),
+    missing_text = "Missing values"
+  ) %>%
+  add_overall() %>%
+  add_n() %>%
+  add_p(
+    test = list(
+      all_continuous() ~ "t.test",
+      all_categorical() ~ "chisq.test"
+    ),
+    pvalue_fun = ~style_pvalue(.x, digits = 3)
+  ) %>%
+  add_stat(
+    fns = everything() ~ add_effect_size
+  ) %>%
+  bold_labels() %>%
+  modify_header(
+    p.value = "**p**",
+    add_stat_1 = "**Effect size (d / V)**"
+  ) %>%
+  modify_caption(
+    paste0(
+      "Baseline characteristics of the full study sample stratified by imaginative suggestibility ",
+      "(CIS median split: ", median_cis, "), including p-values and effect sizes ",
+      "(Cohen's d for continuous variables and Cramér's V for categorical variables)."
+    )
+  )
+
+tbl_cis %>%
+  as_kable_extra() %>%
+  kable_paper() %>%
+  scroll_box(width = "900px", height = "700px")
+
+# -------------------------
+# 5) TABLE 1c – HGSHS split (FULL SAMPLE)
+# -------------------------
+d_hg <- d_base %>%
+  filter(!is.na(t0_hgshs5g_score))
+
+median_hg <- median(d_hg$t0_hgshs5g_score, na.rm = TRUE)
+
+d_hg <- d_hg %>%
+  mutate(
+    hg_group = factor(
+      ifelse(t0_hgshs5g_score > median_hg, "High", "Low"),
+      levels = c("Low", "High")
+    )
+  )
+
+tbl_hg <- d_hg %>%
+  select(any_of(c("hg_group", vars_table1))) %>%
+  tbl_summary(
+    by = hg_group,
+    type = type_force,
+    statistic = list(
+      all_continuous() ~ c(
+        "{mean} ({sd})",
+        "{median} ({p25}, {p75})",
+        "{min}, {max}"
+      )
+    ),
+    digits = list(
+      all_continuous() ~ c(1, 1, 1, 1, 1, 0, 0),
+      all_categorical() ~ c(0, 1)
+    ),
+    missing_text = "Missing values"
+  ) %>%
+  add_overall() %>%
+  add_n() %>%
+  add_p(
+    test = list(
+      all_continuous() ~ "t.test",
+      all_categorical() ~ "chisq.test"
+    ),
+    pvalue_fun = ~style_pvalue(.x, digits = 3)
+  ) %>%
+  add_stat(
+    fns = everything() ~ add_effect_size
+  ) %>%
+  bold_labels() %>%
+  modify_header(
+    p.value = "**p**",
+    add_stat_1 = "**Effect size (d / V)**"
+  ) %>%
+  modify_caption(
+    paste0(
+      "Baseline characteristics of the full study sample stratified by hypnotic suggestibility ",
+      "(HGSHS-5:G median split: ", median_hg, "), including p-values and effect sizes ",
+      "(Cohen's d for continuous variables and Cramér's V for categorical variables)."
+    )
+  )
+
+tbl_hg %>%
+  as_kable_extra() %>%
+  kable_paper() %>%
+  scroll_box(width = "900px", height = "700px")
+
+
+```
+
+```{r}
+# -------------------------
+# TABLE 1d – Overall sample split by endpoint availability
+# incl. p-values + Cohen's d
+# -------------------------
+tbl_cc_dropout <- d_base %>%
+  mutate(
+    endpoint_status = case_when(
+      !is.na(t0_bdi_score) & !is.na(t6_bdi_score) ~ "Complete cases",
+      !is.na(t0_bdi_score) &  is.na(t6_bdi_score) ~ "Dropouts",
+      TRUE ~ NA_character_
+    ),
+    endpoint_status = factor(endpoint_status, levels = c("Complete cases", "Dropouts"))
+  ) %>%
+  filter(!is.na(endpoint_status)) %>%
+  select(endpoint_status, all_of(vars_table1)) %>%
+  tbl_summary(
+    by = endpoint_status,
+    type = type_force,
+    statistic = list(
+      all_continuous() ~ c(
+        "{mean} ({sd})",
+        "{median} ({p25}, {p75})",
+        "{min}, {max}"
+      )
+    ),
+    digits = list(
+      all_continuous() ~ c(1, 1, 1, 1, 1, 0, 0),
+      all_categorical() ~ c(0, 1)
+    ),
+    missing_text = "Missing values"
+  ) %>%
+  add_overall() %>%
+  add_n() %>%
+  add_p(
+    test = list(
+      all_continuous() ~ "t.test",
+      all_categorical() ~ "chisq.test"
+    ),
+    pvalue_fun = ~style_pvalue(.x, digits = 3)
+  ) %>%
+  add_stat(
+    fns = everything() ~ add_effect_size
+  ) %>%
+  bold_labels() %>%
+  modify_header(
+    p.value = "**p**",
+    add_stat_1 = "**Effect size (d / V)**"
+  ) %>%
+  modify_caption(
+    "Baseline characteristics of the full study sample stratified by endpoint availability (complete cases vs. dropouts), including p-values and effect sizes (Cohen's d for continuous variables and Cramér's V for categorical variables)."
+  )
+
+tbl_cc_dropout %>%
+  as_kable_extra() %>%
+  kable_paper() %>%
+  scroll_box(width = "900px", height = "700px")
+
+
+
+
+```
+
+
+# HGSHS 
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(haven)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(knitr)
+library(kableExtra)
+library(performance)
+library(emmeans)
+library(influence.ME)
+
+sugg_var <- "t0_hgshs5g_score"
+
+# -------------------------
+# 1) Datenaufbereitung: ALLE Gruppen
+#    T1 erforderlich, T2 optional
+# -------------------------
+dat_bdi <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe)
+  ) %>%
+  transmute(
+    id    = PatID,
+    group = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")
+    ),
+    age    = suppressWarnings(as.numeric(t0_age)),
+    sex    = haven::as_factor(t0_sex),
+    hgsh   = suppressWarnings(as.numeric(.data[[sugg_var]])),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(hgsh), !is.na(bdi_t1))
+
+bdi_long <- dat_bdi %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time   = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("T1", "T2")),
+    age_c  = as.numeric(scale(age, center = TRUE, scale = FALSE)),
+    hgsh_z = as.numeric(scale(hgsh, center = TRUE, scale = TRUE))
+  ) %>%
+  filter(!is.na(bdi))
+
+# -------------------------
+# 2) Stichprobenübersicht
+# -------------------------
+tbl_n <- bdi_long %>%
+  distinct(id, group) %>%
+  count(group, name = "N_ids") %>%
+  left_join(
+    bdi_long %>% count(group, name = "N_rows"),
+    by = "group"
+  ) %>%
+  mutate(
+    mean_timepoints_per_id = N_rows / N_ids
+  )
+
+kable(
+  tbl_n,
+  format = "html",
+  digits = 2,
+  caption = "Sample size used in the mixed-effects model by treatment group"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  )
+
+# -------------------------
+# 3) Hauptmodell nach Reviewer:
+#    time × HGSHS × treatment
+# -------------------------
+m_lmm_hgsh <- lmerTest::lmer(
+  bdi ~ time * hgsh_z * group + age_c + sex + (1 | id),
+  data = bdi_long,
+  REML = TRUE
+)
+
+summary(m_lmm_hgsh)
+
+# -------------------------
+# 3b) Model fit indices
+# -------------------------
+fit_indices <- tibble(
+  Metric = c("AIC", "BIC", "logLik"),
+  Value = c(
+    AIC(m_lmm_hgsh),
+    BIC(m_lmm_hgsh),
+    as.numeric(logLik(m_lmm_hgsh))
+  )
+)
+
+r2_vals <- performance::r2(m_lmm_hgsh)
+
+fit_indices_r2 <- tibble(
+  Metric = c("Marginal R²", "Conditional R²"),
+  Value = c(r2_vals$R2_marginal, r2_vals$R2_conditional)
+)
+
+fit_indices_all <- bind_rows(fit_indices, fit_indices_r2) %>%
+  mutate(Value = round(Value, 3))
+
+kable(
+  fit_indices_all,
+  format = "html",
+  caption = "Model fit indices for the linear mixed-effects model"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  ) %>%
+  footnote(
+    general = "Marginal R² reflects variance explained by fixed effects only; conditional R² reflects variance explained by fixed and random effects combined.",
+    general_title = ""
+  )
+
+# -------------------------
+# 4) Modellchecks
+# -------------------------
+cat("\n--- Multicollinearity ---\n")
+print(check_collinearity(m_lmm_hgsh))
+
+cat("\n--- Residual normality ---\n")
+print(check_normality(m_lmm_hgsh))
+qqnorm(resid(m_lmm_hgsh))
+qqline(resid(m_lmm_hgsh))
+
+cat("\n--- Homoscedasticity ---\n")
+print(check_heteroscedasticity(m_lmm_hgsh))
+
+# Residuals vs Fitted Plot
+plot(
+  fitted(m_lmm_hgsh),
+  resid(m_lmm_hgsh),
+  xlab = "Fitted values",
+  ylab = "Residuals",
+  main = "Residuals vs Fitted"
+)
+abline(h = 0, col = "red", lty = 2)
+
+cat("\n--- ICC ---\n")
+print(icc(m_lmm_hgsh))
+
+# -------------------------
+# 4b) Influential cases
+# -------------------------
+cat("\n--- Influential cases ---\n")
+
+infl_hgsh <- influence(m_lmm_hgsh, group = "id")
+
+cooks_hgsh <- cooks.distance(infl_hgsh)
+dfbetas_hgsh <- dfbetas(infl_hgsh)
+
+cat("Maximum Cook's distance across participants:\n")
+print(max(cooks_hgsh, na.rm = TRUE))
+
+cat("Number of participants with Cook's distance > 4/n:\n")
+print(sum(cooks_hgsh > (4 / length(unique(bdi_long$id))), na.rm = TRUE))
+
+cat("Maximum absolute DFBETA:\n")
+print(max(abs(dfbetas_hgsh), na.rm = TRUE))
+
+# -------------------------
+# 5) Fixed effects table
+#    + partial eta² + f²
+# -------------------------
+
+# Koeffiziententabelle aus dem Modell
+coef_tab <- as.data.frame(coef(summary(m_lmm_hgsh))) %>%
+  rownames_to_column("term")
+
+# Konfidenzintervalle
+ci_tab <- as.data.frame(confint(m_lmm_hgsh, parm = "beta_", method = "Wald")) %>%
+  rownames_to_column("term") %>%
+  rename(conf.low = `2.5 %`, conf.high = `97.5 %`)
+
+# Zusammenführen
+tbl_fixed <- coef_tab %>%
+  left_join(ci_tab, by = "term") %>%
+  mutate(
+    partial_eta2 = (`t value`^2) / ((`t value`^2) + df),
+    f2 = partial_eta2 / (1 - partial_eta2),
+    estimate = round(Estimate, 3),
+    std.error = round(`Std. Error`, 3),
+    df = round(df, 2),
+    statistic = round(`t value`, 3),
+    conf.low = round(conf.low, 3),
+    conf.high = round(conf.high, 3),
+    partial_eta2 = round(partial_eta2, 3),
+    f2 = round(f2, 3),
+    p.value = case_when(
+      is.na(`Pr(>|t|)`) ~ NA_character_,
+      `Pr(>|t|)` < 0.001 ~ "<0.001",
+      TRUE ~ sprintf("%.3f", `Pr(>|t|)`)
+    )
+  ) %>%
+  select(
+    Term = term,
+    `Estimate (β)` = estimate,
+    SE = std.error,
+    df = df,
+    t = statistic,
+    `95% CI (low)` = conf.low,
+    `95% CI (high)` = conf.high,
+    #`Partial η²` = partial_eta2,
+    `f²` = f2,
+    p = p.value
+  )
+
+kable(
+  tbl_fixed,
+  format = "html",
+  escape = TRUE,
+  caption = "Linear mixed-effects model testing HGSHS-5:G × treatment × time"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  ) %>%
+  footnote(
+    general = paste(
+      "Model: bdi ~ time * hgsh_z * group + age_c + sex + (1 | id).",
+      "T1 required, T2 optional.",
+      "Age was mean-centered; HGSHS-5:G was z-standardized.",
+      "p-values from lmerTest (Satterthwaite df).",
+      "Partial η² and f² were calculated from the t-statistic and denominator degrees of freedom for each fixed effect."
+    ),
+    general_title = ""
+  )
+
+# -------------------------
+# 6) Gezielter Reviewer-Test:
+#    gemeinsame 3-way interaction
+# -------------------------
+# anova(m_lmm_hgsh)
+
+# Optional: Type III Tests
+# library(car)
+# car::Anova(m_lmm_hgsh, type = 3)
+
+
+```
+
+## multiple Imputation
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(mice)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+
+sugg_var <- "t0_hgshs5g_score"
+
+# -------------------------
+# 1) Datenaufbereitung: alle Gruppen
+#    T1 erforderlich, T2 optional
+# -------------------------
+dat_bdi <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe)
+  ) %>%
+  transmute(
+    id     = PatID,
+    group  = factor(as.character(Gruppe),
+                    levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")),
+    age    = suppressWarnings(as.numeric(t0_age)),
+    sex    = haven::as_factor(t0_sex),
+    hgsh   = suppressWarnings(as.numeric(.data[[sugg_var]])),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(hgsh), !is.na(bdi_t1))
+
+# -------------------------
+# 2) Missing-data overview
+# -------------------------
+cat("\n--- Missing data pattern ---\n")
+print(md.pattern(dat_bdi))
+
+cat("\nProportion missing in bdi_t2:\n")
+print(mean(is.na(dat_bdi$bdi_t2)))
+
+# -------------------------
+# 3) Multiple imputation setup
+#    only bdi_t2 imputed
+# -------------------------
+ini <- mice(dat_bdi, maxit = 0, printFlag = FALSE)
+
+meth <- ini$method
+pred <- ini$predictorMatrix
+
+meth[] <- ""
+meth["bdi_t2"] <- "pmm"
+
+pred[,] <- 0
+pred["bdi_t2", c("group", "age", "sex", "hgsh", "bdi_t1")] <- 1
+
+# -------------------------
+# 4) Run multiple imputation
+# -------------------------
+imp <- mice(
+  dat_bdi,
+  m = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 2026,
+  printFlag = FALSE
+)
+
+cat("\n--- Imputation diagnostics ---\n")
+print(imp)
+
+# Optional visual checks
+# densityplot(imp, ~ bdi_t2)
+# stripplot(imp, bdi_t2 ~ .imp, pch = 20, cex = 0.7)
+
+# -------------------------
+# 5) Fit same LMM in each imputed dataset
+# -------------------------
+fitlist <- with(imp, {
+  dat_long <- data.frame(
+    id = id,
+    group = group,
+    age = age,
+    sex = sex,
+    hgsh = hgsh,
+    bdi_t1 = bdi_t1,
+    bdi_t2 = bdi_t2
+  ) %>%
+    pivot_longer(
+      cols = c(bdi_t1, bdi_t2),
+      names_to = "time",
+      values_to = "bdi"
+    ) %>%
+    mutate(
+      time   = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("T1", "T2")),
+      age_c  = as.numeric(scale(age, center = TRUE, scale = FALSE)),
+      hgsh_z = as.numeric(scale(hgsh, center = TRUE, scale = TRUE))
+    )
+  
+  lmer(
+    bdi ~ time * hgsh_z * group + age_c + sex + (1 | id),
+    data = dat_long,
+    REML = TRUE
+  )
+})
+
+# -------------------------
+# 6) Pool results across imputations
+# -------------------------
+pooled <- pool(fitlist)
+
+tbl_mi <- summary(pooled, conf.int = TRUE) %>%
+  mutate(
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 3),
+    conf.low  = round(`2.5 %`, 3),
+    conf.high = round(`97.5 %`, 3),
+    p.value = case_when(
+      is.na(p.value) ~ NA_character_,
+      p.value < 0.001 ~ "<0.001",
+      TRUE ~ sprintf("%.3f", p.value)
+    )
+  ) %>%
+  select(
+    Term = term,
+    `Estimate (β)` = estimate,
+    SE = std.error,
+    t = statistic,
+    `95% CI (low)` = conf.low,
+    `95% CI (high)` = conf.high,
+    p = p.value
+  )
+
+knitr::kable(
+  tbl_mi,
+  format = "html",
+  escape = TRUE,
+  caption = "Sensitivity analysis using multiple imputation for missing BDI-II values at T2"
+) %>%
+  kableExtra::kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  ) %>%
+  kableExtra::footnote(
+    general = "Missing BDI-II values at T2 were multiply imputed using predictive mean matching (m = 20). Predictors for imputation were treatment group, age, sex, HGSHS-5:G, and baseline BDI-II. The same linear mixed-effects model as in the main analysis was re-estimated in each imputed dataset and pooled using Rubin's rules.",
+    general_title = ""
+  )
+```
+
+
+
+
+## Median Split Plots
+
+```{r}
+#| warning: false
+#| message: false
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(haven)
+
+# -------------------------
+# 1) Daten + Median Split (Gesamtsample)
+# -------------------------
+dat_split_hg <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe),
+    hgsh = suppressWarnings(as.numeric(t0_hgshs5g_score)),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  transmute(
+    id = PatID,
+    arm = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")
+    ),
+    hgsh,
+    bdi_t1,
+    bdi_t2
+  ) %>%
+  filter(!is.na(id), !is.na(arm), !is.na(hgsh), !is.na(bdi_t1))
+
+med_hgsh <- median(dat_split_hg$hgsh, na.rm = TRUE)
+
+dat_split_hg <- dat_split_hg %>%
+  mutate(
+    hgsh_group = case_when(
+      hgsh <= med_hgsh ~ "Low",
+      hgsh >  med_hgsh ~ "High",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(hgsh_group)) %>%
+  mutate(
+    hgsh_group = factor(hgsh_group, levels = c("Low", "High"))
+  )
+
+# -------------------------
+# 2) Deskriptive Summary: Mean ± SD je Arm x Gruppe x Zeitpunkt
+# -------------------------
+bdi_plot_df_hg <- dat_split_hg %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("T1", "T2"))
+  ) %>%
+  group_by(arm, hgsh_group, time) %>%
+  summarise(
+    n = sum(!is.na(bdi)),
+    mean = mean(bdi, na.rm = TRUE),
+    sd = sd(bdi, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    ymin = mean - sd,
+    ymax = mean + sd
+  )
+
+# -------------------------
+# 3) Plot Kontrolle
+# -------------------------
+plot_kontrolle <- bdi_plot_df_hg %>%
+  filter(arm == "Kontrolle") %>%
+  ggplot(aes(x = time, y = mean, group = hgsh_group, color = hgsh_group)) +
+  geom_line(position = position_dodge(width = 0.15), linewidth = 1) +
+  geom_point(position = position_dodge(width = 0.15), size = 3) +
+  geom_errorbar(
+    aes(ymin = ymin, ymax = ymax),
+    width = 0.08,
+    position = position_dodge(width = 0.15),
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Control group",
+    x = "Time",
+    y = "BDI-II  \nmean (± 1 SD)",
+    color = "HGSHS-5:G"
+  ) +
+  scale_x_discrete(labels = c("T1" = "Baseline", "T2" = "6 weeks")) +
+  theme_minimal(base_size = 13)
+
+plot_kontrolle
+
+# -------------------------
+# 4) Plot Hypnose
+# -------------------------
+plot_hypnose <- bdi_plot_df_hg %>%
+  filter(arm == "Hypnose") %>%
+  ggplot(aes(x = time, y = mean, group = hgsh_group, color = hgsh_group)) +
+  geom_line(position = position_dodge(width = 0.15), linewidth = 1) +
+  geom_point(position = position_dodge(width = 0.15), size = 3) +
+  geom_errorbar(
+    aes(ymin = ymin, ymax = ymax),
+    width = 0.08,
+    position = position_dodge(width = 0.15),
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Hypnosis group",
+    x = "Time",
+    y = "BDI-II  \nmean (± 1 SD)",
+    color = "HGSHS-5:G"
+  ) +
+  scale_x_discrete(labels = c("T1" = "Baseline", "T2" = "6 weeks")) +
+  theme_minimal(base_size = 13)
+
+plot_hypnose
+
+# -------------------------
+# 5) Plot PMR
+# -------------------------
+plot_pmr <- bdi_plot_df_hg %>%
+  filter(arm == "Progressive Muskelentspannung") %>%
+  ggplot(aes(x = time, y = mean, group = hgsh_group, color = hgsh_group)) +
+  geom_line(position = position_dodge(width = 0.15), linewidth = 1) +
+  geom_point(position = position_dodge(width = 0.15), size = 3) +
+  geom_errorbar(
+    aes(ymin = ymin, ymax = ymax),
+    width = 0.08,
+    position = position_dodge(width = 0.15),
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Progressive muscle relaxation group",
+    x = "Time",
+    y = "BDI-II  \nmean (± 1 SD)",
+    color = "HGSHS-5:G"
+  ) +
+  scale_x_discrete(labels = c("T1" = "Baseline", "T2" = "6 weeks")) +
+  theme_minimal(base_size = 13)
+
+plot_pmr
+```
+
+# CIS 
+```{r}
+# Predictor CIS
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(haven)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(knitr)
+library(kableExtra)
+library(performance)
+library(emmeans)
+library(influence.ME)
+
+sugg_var <- "t0_cis_score"
+
+# -------------------------
+# 1) Datenaufbereitung: ALLE Gruppen
+#    T1 erforderlich, T2 optional
+# -------------------------
+dat_bdi <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe)
+  ) %>%
+  transmute(
+    id    = PatID,
+    group = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")
+    ),
+    age    = suppressWarnings(as.numeric(t0_age)),
+    sex    = haven::as_factor(t0_sex),
+    cis    = suppressWarnings(as.numeric(.data[[sugg_var]])),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(cis), !is.na(bdi_t1))
+
+bdi_long <- dat_bdi %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time  = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("T1", "T2")),
+    age_c = as.numeric(scale(age, center = TRUE, scale = FALSE)),
+    cis_z = as.numeric(scale(cis, center = TRUE, scale = TRUE))
+  ) %>%
+  filter(!is.na(bdi))
+
+# -------------------------
+# 2) Stichprobenübersicht
+# -------------------------
+tbl_n <- bdi_long %>%
+  distinct(id, group) %>%
+  count(group, name = "N_ids") %>%
+  left_join(
+    bdi_long %>% count(group, name = "N_rows"),
+    by = "group"
+  ) %>%
+  mutate(
+    mean_timepoints_per_id = N_rows / N_ids
+  )
+
+kable(
+  tbl_n,
+  format = "html",
+  digits = 2,
+  caption = "Sample size used in the mixed-effects model by treatment group"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  )
+
+# -------------------------
+# 3) Hauptmodell nach Reviewer:
+#    time × CIS × treatment
+# -------------------------
+m_lmm_cis <- lmerTest::lmer(
+  bdi ~ time * cis_z * group + age_c + sex + (1 | id),
+  data = bdi_long,
+  REML = TRUE
+)
+
+summary(m_lmm_cis)
+
+# -------------------------
+# 3b) Model fit indices
+# -------------------------
+fit_indices <- tibble(
+  Metric = c("AIC", "BIC", "logLik"),
+  Value = c(
+    AIC(m_lmm_cis),
+    BIC(m_lmm_cis),
+    as.numeric(logLik(m_lmm_cis))
+  )
+)
+
+r2_vals <- performance::r2(m_lmm_cis)
+
+fit_indices_r2 <- tibble(
+  Metric = c("Marginal R²", "Conditional R²"),
+  Value = c(r2_vals$R2_marginal, r2_vals$R2_conditional)
+)
+
+fit_indices_all <- bind_rows(fit_indices, fit_indices_r2) %>%
+  mutate(Value = round(Value, 3))
+
+kable(
+  fit_indices_all,
+  format = "html",
+  caption = "Model fit indices for the linear mixed-effects model"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  ) %>%
+  footnote(
+    general = "Marginal R² reflects variance explained by fixed effects only; conditional R² reflects variance explained by fixed and random effects combined.",
+    general_title = ""
+  )
+
+# -------------------------
+# 4) Modellchecks
+# -------------------------
+cat("\n--- Multicollinearity ---\n")
+print(check_collinearity(m_lmm_cis))
+
+cat("\n--- Residual normality ---\n")
+print(check_normality(m_lmm_cis))
+qqnorm(resid(m_lmm_cis))
+qqline(resid(m_lmm_cis))
+
+cat("\n--- Homoscedasticity ---\n")
+print(check_heteroscedasticity(m_lmm_cis))
+
+# Residuals vs Fitted Plot
+plot(
+  fitted(m_lmm_cis),
+  resid(m_lmm_cis),
+  xlab = "Fitted values",
+  ylab = "Residuals",
+  main = "Residuals vs Fitted"
+)
+abline(h = 0, col = "red", lty = 2)
+
+cat("\n--- ICC ---\n")
+print(icc(m_lmm_cis))
+
+# -------------------------
+# 4b) Influential cases
+# -------------------------
+cat("\n--- Influential cases ---\n")
+
+infl_cis <- influence(m_lmm_cis, group = "id")
+
+cooks_cis <- cooks.distance(infl_cis)
+dfbetas_cis <- dfbetas(infl_cis)
+
+cat("Maximum Cook's distance across participants:\n")
+print(max(cooks_cis, na.rm = TRUE))
+
+cat("Number of participants with Cook's distance > 4/n:\n")
+print(sum(cooks_cis > (4 / length(unique(bdi_long$id))), na.rm = TRUE))
+
+cat("Maximum absolute DFBETA:\n")
+print(max(abs(dfbetas_cis), na.rm = TRUE))
+
+# -------------------------
+# 5) Fixed effects table
+#    + partial eta² + f²
+# -------------------------
+
+# Koeffiziententabelle aus dem Modell
+coef_tab <- as.data.frame(coef(summary(m_lmm_cis))) %>%
+  rownames_to_column("term")
+
+# Konfidenzintervalle
+ci_tab <- as.data.frame(confint(m_lmm_cis, parm = "beta_", method = "Wald")) %>%
+  rownames_to_column("term") %>%
+  rename(conf.low = `2.5 %`, conf.high = `97.5 %`)
+
+# Zusammenführen
+tbl_fixed <- coef_tab %>%
+  left_join(ci_tab, by = "term") %>%
+  mutate(
+    partial_eta2 = (`t value`^2) / ((`t value`^2) + df),
+    f2 = partial_eta2 / (1 - partial_eta2),
+    estimate = round(Estimate, 3),
+    std.error = round(`Std. Error`, 3),
+    df = round(df, 2),
+    statistic = round(`t value`, 3),
+    conf.low = round(conf.low, 3),
+    conf.high = round(conf.high, 3),
+    partial_eta2 = round(partial_eta2, 3),
+    f2 = round(f2, 3),
+    p.value = case_when(
+      is.na(`Pr(>|t|)`) ~ NA_character_,
+      `Pr(>|t|)` < 0.001 ~ "<0.001",
+      TRUE ~ sprintf("%.3f", `Pr(>|t|)`)
+    )
+  ) %>%
+  select(
+    Term = term,
+    `Estimate (β)` = estimate,
+    SE = std.error,
+    df = df,
+    t = statistic,
+    `95% CI (low)` = conf.low,
+    `95% CI (high)` = conf.high,
+    #`Partial η²` = partial_eta2,
+    `f²` = f2,
+    p = p.value
+  )
+
+kable(
+  tbl_fixed,
+  format = "html",
+  escape = TRUE,
+  caption = "Linear mixed-effects model testing CIS × treatment × time"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  ) %>%
+  footnote(
+    general = paste(
+      "Model: bdi ~ time * cis_z * group + age_c + sex + (1 | id).",
+      "T1 required, T2 optional.",
+      "Age was mean-centered; CIS was z-standardized.",
+      "p-values from lmerTest (Satterthwaite df).",
+      "Partial η² and f² were calculated from the t-statistic and denominator degrees of freedom for each fixed effect."
+    ),
+    general_title = ""
+  )
+
+# -------------------------
+# 6) Gezielter Reviewer-Test:
+#    gemeinsame 3-way interaction
+# -------------------------
+# anova(m_lmm_cis)
+
+# Optional: Type III Tests
+# library(car)
+# car::Anova(m_lmm_cis, type = 3)
+```
+
+## multiple Imputation
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(mice)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+
+sugg_var <- "t0_cis_score"
+
+# -------------------------
+# 1) Datenaufbereitung: alle Gruppen
+#    T1 erforderlich, T2 optional
+# -------------------------
+dat_bdi <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe)
+  ) %>%
+  transmute(
+    id     = PatID,
+    group  = factor(as.character(Gruppe),
+                    levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")),
+    age    = suppressWarnings(as.numeric(t0_age)),
+    sex    = haven::as_factor(t0_sex),
+    cis    = suppressWarnings(as.numeric(.data[[sugg_var]])),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(cis), !is.na(bdi_t1))
+
+# -------------------------
+# 2) Missing-data overview
+# -------------------------
+cat("\n--- Missing data pattern ---\n")
+print(md.pattern(dat_bdi))
+
+cat("\nProportion missing in bdi_t2:\n")
+print(mean(is.na(dat_bdi$bdi_t2)))
+
+# -------------------------
+# 3) Multiple imputation setup
+#    only bdi_t2 imputed
+# -------------------------
+ini <- mice(dat_bdi, maxit = 0, printFlag = FALSE)
+
+meth <- ini$method
+pred <- ini$predictorMatrix
+
+meth[] <- ""
+meth["bdi_t2"] <- "pmm"
+
+pred[,] <- 0
+pred["bdi_t2", c("group", "age", "sex", "cis", "bdi_t1")] <- 1
+
+# -------------------------
+# 4) Run multiple imputation
+# -------------------------
+imp <- mice(
+  dat_bdi,
+  m = 20,
+  method = meth,
+  predictorMatrix = pred,
+  seed = 2026,
+  printFlag = FALSE
+)
+
+cat("\n--- Imputation diagnostics ---\n")
+print(imp)
+
+# Optional visual checks
+# densityplot(imp, ~ bdi_t2)
+# stripplot(imp, bdi_t2 ~ .imp, pch = 20, cex = 0.7)
+
+# -------------------------
+# 5) Fit same LMM in each imputed dataset
+# -------------------------
+fitlist <- with(imp, {
+  dat_long <- data.frame(
+    id = id,
+    group = group,
+    age = age,
+    sex = sex,
+    cis = cis,
+    bdi_t1 = bdi_t1,
+    bdi_t2 = bdi_t2
+  ) %>%
+    pivot_longer(
+      cols = c(bdi_t1, bdi_t2),
+      names_to = "time",
+      values_to = "bdi"
+    ) %>%
+    mutate(
+      time  = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("T1", "T2")),
+      age_c = as.numeric(scale(age, center = TRUE, scale = FALSE)),
+      cis_z = as.numeric(scale(cis, center = TRUE, scale = TRUE))
+    )
+  
+  lmer(
+    bdi ~ time * cis_z * group + age_c + sex + (1 | id),
+    data = dat_long,
+    REML = TRUE
+  )
+})
+
+# -------------------------
+# 6) Pool results across imputations
+# -------------------------
+pooled <- pool(fitlist)
+
+tbl_mi <- summary(pooled, conf.int = TRUE) %>%
+  mutate(
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 3),
+    conf.low  = round(`2.5 %`, 3),
+    conf.high = round(`97.5 %`, 3),
+    p.value = case_when(
+      is.na(p.value) ~ NA_character_,
+      p.value < 0.001 ~ "<0.001",
+      TRUE ~ sprintf("%.3f", p.value)
+    )
+  ) %>%
+  select(
+    Term = term,
+    `Estimate (β)` = estimate,
+    SE = std.error,
+    t = statistic,
+    `95% CI (low)` = conf.low,
+    `95% CI (high)` = conf.high,
+    p = p.value
+  )
+
+knitr::kable(
+  tbl_mi,
+  format = "html",
+  escape = TRUE,
+  caption = "Sensitivity analysis using multiple imputation for missing BDI-II values at T2"
+) %>%
+  kableExtra::kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "condensed")
+  ) %>%
+  kableExtra::footnote(
+    general = "Missing BDI-II values at T2 were multiply imputed using predictive mean matching (m = 20). Predictors for imputation were treatment group, age, sex, CIS, and baseline BDI-II. The same linear mixed-effects model as in the main analysis was re-estimated in each imputed dataset and pooled using Rubin's rules.",
+    general_title = ""
+  )
+```
+
+
+
+## Median Split Plots
+```{r}
+
+## Deskriptive Plots
+
+#| warning: false
+#| message: false
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(haven)
+
+# -------------------------
+# 1) Daten + Median Split (Gesamtsample)
+# -------------------------
+dat_split_cis <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe),
+    cis = suppressWarnings(as.numeric(t0_cis_score)),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  transmute(
+    id = PatID,
+    arm = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")
+    ),
+    cis,
+    bdi_t1,
+    bdi_t2
+  ) %>%
+  filter(!is.na(id), !is.na(arm), !is.na(cis), !is.na(bdi_t1))
+
+med_cis <- median(dat_split_cis$cis, na.rm = TRUE)
+
+dat_split_cis <- dat_split_cis %>%
+  mutate(
+    cis_group = case_when(
+      cis <= med_cis ~ "Low",
+      cis >  med_cis ~ "High",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(cis_group)) %>%
+  mutate(
+    cis_group = factor(cis_group, levels = c("Low", "High"))
+  )
+
+# -------------------------
+# 2) Deskriptive Summary: Mean ± SD je Arm x Gruppe x Zeitpunkt
+# -------------------------
+bdi_plot_df_cis <- dat_split_cis %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("T1", "T2"))
+  ) %>%
+  group_by(arm, cis_group, time) %>%
+  summarise(
+    n = sum(!is.na(bdi)),
+    mean = mean(bdi, na.rm = TRUE),
+    sd = sd(bdi, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    ymin = mean - sd,
+    ymax = mean + sd
+  )
+
+# -------------------------
+# 3) Plot Kontrolle
+# -------------------------
+plot_kontrolle <- bdi_plot_df_cis %>%
+  filter(arm == "Kontrolle") %>%
+  ggplot(aes(x = time, y = mean, group = cis_group, color = cis_group)) +
+  geom_line(position = position_dodge(width = 0.15), linewidth = 1) +
+  geom_point(position = position_dodge(width = 0.15), size = 3) +
+  geom_errorbar(
+    aes(ymin = ymin, ymax = ymax),
+    width = 0.08,
+    position = position_dodge(width = 0.15),
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Control group",
+    x = "Time",
+    y = "BDI-II  \nmean (± 1 SD)",
+    color = "CIS"
+  ) +
+  scale_x_discrete(labels = c("T1" = "Baseline", "T2" = "6 weeks")) +
+  theme_minimal(base_size = 13)
+
+plot_kontrolle
+
+# -------------------------
+# 4) Plot Hypnose
+# -------------------------
+plot_hypnose <- bdi_plot_df_cis %>%
+  filter(arm == "Hypnose") %>%
+  ggplot(aes(x = time, y = mean, group = cis_group, color = cis_group)) +
+  geom_line(position = position_dodge(width = 0.15), linewidth = 1) +
+  geom_point(position = position_dodge(width = 0.15), size = 3) +
+  geom_errorbar(
+    aes(ymin = ymin, ymax = ymax),
+    width = 0.08,
+    position = position_dodge(width = 0.15),
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Hypnosis group",
+    x = "Time",
+    y = "BDI-II  \nmean (± 1 SD)",
+    color = "CIS"
+  ) +
+  scale_x_discrete(labels = c("T1" = "Baseline", "T2" = "6 weeks")) +
+  theme_minimal(base_size = 13)
+
+plot_hypnose
+
+# -------------------------
+# 5) Plot PMR
+# -------------------------
+plot_pmr <- bdi_plot_df_cis %>%
+  filter(arm == "Progressive Muskelentspannung") %>%
+  ggplot(aes(x = time, y = mean, group = cis_group, color = cis_group)) +
+  geom_line(position = position_dodge(width = 0.15), linewidth = 1) +
+  geom_point(position = position_dodge(width = 0.15), size = 3) +
+  geom_errorbar(
+    aes(ymin = ymin, ymax = ymax),
+    width = 0.08,
+    position = position_dodge(width = 0.15),
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Progressive muscle relaxation group",
+    x = "Time",
+    y = "BDI-II  \nmean (± 1 SD)",
+    color = "CIS"
+  ) +
+  scale_x_discrete(labels = c("T1" = "Baseline", "T2" = "6 weeks")) +
+  theme_minimal(base_size = 13)
+
+plot_pmr
+```
+
+# Post Hoc Power
+
+```{r}
+library(pwr)
+
+n <- 24
+alpha <- 0.05
+r_vals <- c(0.15, 0.24, 0.30, 0.55)
+
+# erreichte Power
+power_results <- sapply(r_vals, function(r) {
+  pwr.r.test(n = n, r = r, sig.level = alpha, alternative = "two.sided")$power
+})
+
+# erforderliche Stichprobe für 80% Power
+n_results <- sapply(r_vals, function(r) {
+  ceiling(pwr.r.test(r = r, power = 0.80, sig.level = alpha,
+                     alternative = "two.sided")$n)
+})
+
+data.frame(
+  r = r_vals,
+  achieved_power = round(power_results, 3),
+  required_n_for_80_power = n_results
+)
+```
+
+
+
+
+```{r, eval = FALSE}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(haven)
+library(knitr)
+library(kableExtra)
+
+# -------------------------
+# Daten vorbereiten
+# -------------------------
+dat_corr <- d %>%
+  mutate(
+    Gruppe = haven::as_factor(Gruppe),
+    cis  = suppressWarnings(as.numeric(t0_cis_score)),
+    hgsh = suppressWarnings(as.numeric(t0_hgshs5g_score))
+  ) %>%
+  transmute(
+    arm = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")
+    ),
+    cis,
+    hgsh
+  )
+
+# -------------------------
+# Scatterplot overall
+# -------------------------
+dat_corr %>%
+  ggplot(aes(x = cis, y = hgsh)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    x = "CIS score (baseline)",
+    y = "HGSHS-5:G score (baseline)"
+  ) +
+  theme_minimal(base_size = 13)
+
+# -------------------------
+# Scatterplot nach Arm
+# -------------------------
+dat_corr %>%
+  ggplot(aes(x = cis, y = hgsh)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE) +
+  facet_wrap(~ arm) +
+  labs(
+    x = "CIS score (baseline)",
+    y = "HGSHS-5:G score (baseline)"
+  ) +
+  theme_minimal(base_size = 13)
+
+# -------------------------
+# Korrelation overall
+# -------------------------
+cor_pearson <- cor.test(
+  dat_corr$cis, dat_corr$hgsh,
+  use = "complete.obs",
+  method = "pearson"
+)
+
+cor_spearman <- cor.test(
+  dat_corr$cis, dat_corr$hgsh,
+  use = "complete.obs",
+  method = "spearman",
+  exact = FALSE
+)
+
+tibble(
+  Sample = "Overall",
+  Method = c("Pearson", "Spearman"),
+  N = c(
+    sum(complete.cases(dat_corr$cis, dat_corr$hgsh)),
+    sum(complete.cases(dat_corr$cis, dat_corr$hgsh))
+  ),
+  Correlation = round(c(cor_pearson$estimate, cor_spearman$estimate), 3),
+  `95% CI (low)` = round(c(cor_pearson$conf.int[1], NA), 3),
+  `95% CI (high)` = round(c(cor_pearson$conf.int[2], NA), 3),
+  p = c(
+    ifelse(cor_pearson$p.value < 0.001, "<0.001", sprintf("%.3f", cor_pearson$p.value)),
+    ifelse(cor_spearman$p.value < 0.001, "<0.001", sprintf("%.3f", cor_spearman$p.value))
+  )
+) %>%
+  kbl(caption = "Correlation between CIS and HGSHS-5:G scores in the full sample") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "condensed"))
+
+# -------------------------
+# Korrelation nach Arm
+# -------------------------
+cor_by_arm <- dat_corr %>%
+  group_by(arm) %>%
+  group_modify(~{
+    dsub <- .x %>% filter(complete.cases(cis, hgsh))
+
+    pearson  <- cor.test(dsub$cis, dsub$hgsh, method = "pearson")
+    spearman <- cor.test(dsub$cis, dsub$hgsh, method = "spearman", exact = FALSE)
+
+    tibble(
+      Method = c("Pearson", "Spearman"),
+      N = nrow(dsub),
+      Correlation = round(c(pearson$estimate, spearman$estimate), 3),
+      `95% CI (low)` = round(c(pearson$conf.int[1], NA), 3),
+      `95% CI (high)` = round(c(pearson$conf.int[2], NA), 3),
+      p = c(
+        ifelse(pearson$p.value < 0.001, "<0.001", sprintf("%.3f", pearson$p.value)),
+        ifelse(spearman$p.value < 0.001, "<0.001", sprintf("%.3f", spearman$p.value))
+      )
+    )
+  }) %>%
+  ungroup()
+
+cor_by_arm %>%
+  kbl(caption = "Correlation between CIS and HGSHS-5:G scores by treatment group") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "condensed"))
+```
+
+
+
+# Ein polot mit preddictive Means 
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(haven)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(ggplot2)
+
+# -------------------------
+# 1) HGSHS model
+# -------------------------
+dat_hg <- d %>%
+  mutate(Gruppe = haven::as_factor(Gruppe)) %>%
+  transmute(
+    id    = PatID,
+    group = factor(as.character(Gruppe),
+                   levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")),
+    age   = suppressWarnings(as.numeric(t0_age)),
+    sex   = haven::as_factor(t0_sex),
+    hgsh  = suppressWarnings(as.numeric(t0_hgshs5g_score)),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(hgsh), !is.na(bdi_t1))
+
+long_hg <- dat_hg %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time   = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("Baseline", "6 weeks")),
+    age_c  = as.numeric(scale(age, center = TRUE, scale = FALSE)),
+    hgsh_z = as.numeric(scale(hgsh, center = TRUE, scale = TRUE))
+  ) %>%
+  filter(!is.na(bdi))
+
+m_lmm_hgsh <- lmerTest::lmer(
+  bdi ~ time * hgsh_z * group + age_c + sex + (1 | id),
+  data = long_hg,
+  REML = TRUE
+)
+
+emm_hg <- emmeans(
+  m_lmm_hgsh,
+  ~ time | group * hgsh_z,
+  at = list(hgsh_z = c(-1, 0, 1))
+)
+
+plot_hg <- as.data.frame(emm_hg) %>%
+  mutate(
+    measure = "HGSHS-5:G",
+    sugg_level = factor(
+      hgsh_z,
+      levels = c(-1, 0, 1),
+      labels = c("Low (-1 SD)", "Mean", "High (+1 SD)")
+    )
+  ) %>%
+  select(group, time, emmean, lower.CL, upper.CL, measure, sugg_level)
+
+# -------------------------
+# 2) CIS model
+# -------------------------
+dat_cis <- d %>%
+  mutate(Gruppe = haven::as_factor(Gruppe)) %>%
+  transmute(
+    id    = PatID,
+    group = factor(as.character(Gruppe),
+                   levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung")),
+    age   = suppressWarnings(as.numeric(t0_age)),
+    sex   = haven::as_factor(t0_sex),
+    cis   = suppressWarnings(as.numeric(t0_cis_score)),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(cis), !is.na(bdi_t1))
+
+long_cis <- dat_cis %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time  = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("Baseline", "6 weeks")),
+    age_c = as.numeric(scale(age, center = TRUE, scale = FALSE)),
+    cis_z = as.numeric(scale(cis, center = TRUE, scale = TRUE))
+  ) %>%
+  filter(!is.na(bdi))
+
+m_lmm_cis <- lmerTest::lmer(
+  bdi ~ time * cis_z * group + age_c + sex + (1 | id),
+  data = long_cis,
+  REML = TRUE
+)
+
+emm_cis <- emmeans(
+  m_lmm_cis,
+  ~ time | group * cis_z,
+  at = list(cis_z = c(-1, 0, 1))
+)
+
+plot_cis <- as.data.frame(emm_cis) %>%
+  mutate(
+    measure = "CIS",
+    sugg_level = factor(
+      cis_z,
+      levels = c(-1, 0, 1),
+      labels = c("Low (-1 SD)", "Mean", "High (+1 SD)")
+    )
+  ) %>%
+  select(group, time, emmean, lower.CL, upper.CL, measure, sugg_level)
+
+# -------------------------
+# 3) Combine and plot
+# -------------------------
+plot_df <- bind_rows(plot_hg, plot_cis) %>%
+  mutate(
+    group = factor(group,
+                   levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung"),
+                   labels = c("Control", "Hypnosis", "Progressive muscle relaxation"))
+  )
+
+ggplot(
+  plot_df,
+  aes(x = time, y = emmean, group = sugg_level, color = sugg_level)
+) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2.5) +
+  geom_errorbar(
+    aes(ymin = lower.CL, ymax = upper.CL),
+    width = 0.08,
+    linewidth = 0.7
+  ) +
+  facet_grid(measure ~ group) +
+  labs(
+    x = "Time",
+    y = "Predicted BDI-II score",
+    color = "Suggestibility level",
+    title = "Model-based predicted BDI-II scores by treatment group and suggestibility measure",
+    subtitle = "Illustrative values shown for low (-1 SD), mean, and high (+1 SD) baseline suggestibility"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+# Ein polot mit median Split
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(haven)
+library(ggplot2)
+
+# -------------------------
+# 1) HGSHS – deskriptiv mit Median Split
+# -------------------------
+dat_hg <- d %>%
+  mutate(Gruppe = haven::as_factor(Gruppe)) %>%
+  transmute(
+    id     = PatID,
+    group  = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung"),
+      labels = c("Control", "Hypnosis", "PMR")
+    ),
+    hgsh   = suppressWarnings(as.numeric(t0_hgshs5g_score)),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(hgsh))
+
+median_hg <- median(dat_hg$hgsh, na.rm = TRUE)
+
+plot_hg <- dat_hg %>%
+  mutate(
+    sugg_level = factor(
+      ifelse(hgsh >= median_hg, "High", "Low"),
+      levels = c("Low", "High")
+    )
+  ) %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("Baseline", "6 weeks")),
+    measure = "HGSHS-5:G"
+  ) %>%
+  filter(!is.na(bdi)) %>%
+  group_by(group, time, sugg_level, measure) %>%
+  summarise(
+    n = sum(!is.na(bdi)),
+    mean_bdi = mean(bdi, na.rm = TRUE),
+    sd_bdi = sd(bdi, na.rm = TRUE),
+    se_bdi = sd_bdi / sqrt(n),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    lower = mean_bdi - se_bdi,
+    upper = mean_bdi + se_bdi
+  )
+
+# -------------------------
+# 2) CIS – deskriptiv mit Median Split
+# -------------------------
+dat_cis <- d %>%
+  mutate(Gruppe = haven::as_factor(Gruppe)) %>%
+  transmute(
+    id     = PatID,
+    group  = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung"),
+      labels = c("Control", "Hypnosis", "PMR")
+    ),
+    cis    = suppressWarnings(as.numeric(t0_cis_score)),
+    bdi_t1 = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2 = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  filter(!is.na(id), !is.na(group), !is.na(cis))
+
+median_cis <- median(dat_cis$cis, na.rm = TRUE)
+
+plot_cis <- dat_cis %>%
+  mutate(
+    sugg_level = factor(
+      ifelse(cis >= median_cis, "High", "Low"),
+      levels = c("Low", "High")
+    )
+  ) %>%
+  pivot_longer(
+    cols = c(bdi_t1, bdi_t2),
+    names_to = "time",
+    values_to = "bdi"
+  ) %>%
+  mutate(
+    time = factor(time, levels = c("bdi_t1", "bdi_t2"), labels = c("Baseline", "6 weeks")),
+    measure = "CIS"
+  ) %>%
+  filter(!is.na(bdi)) %>%
+  group_by(group, time, sugg_level, measure) %>%
+  summarise(
+    n = sum(!is.na(bdi)),
+    mean_bdi = mean(bdi, na.rm = TRUE),
+    sd_bdi = sd(bdi, na.rm = TRUE),
+    se_bdi = sd_bdi / sqrt(n),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    lower = mean_bdi - se_bdi,
+    upper = mean_bdi + se_bdi
+  )
+
+# -------------------------
+# 3) Combine and plot
+# -------------------------
+plot_df <- bind_rows(plot_hg, plot_cis)
+
+ggplot(
+  plot_df,
+  aes(x = time, y = mean_bdi, group = sugg_level, color = sugg_level)
+) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2.5) +
+  geom_errorbar(
+    aes(ymin = lower, ymax = upper),
+    width = 0.08,
+    linewidth = 0.7
+  ) +
+  facet_grid(measure ~ group) +
+  labs(
+    x = "Time",
+    y = "Observed  BDI-II score \n mean (± SE)",
+    color = "Suggestibility",
+    title = "",
+    subtitle = ""
+  ) +
+  theme_minimal(base_size = 13)
+```
+Descriptive BDI-II scores by treatment group and suggestibility level
+Groups defined by median split (Low vs. High); error bars show mean ± SE
+
+# Scatterplots
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(haven)
+library(patchwork)
+
+# -------------------------
+# 1) Daten vorbereiten
+# -------------------------
+dat_plot <- d %>%
+  mutate(
+    Gruppe  = haven::as_factor(Gruppe),
+    hgsh    = suppressWarnings(as.numeric(t0_hgshs5g_score)),
+    cis     = suppressWarnings(as.numeric(t0_cis_score)),
+    bdi_t1  = suppressWarnings(as.numeric(t0_bdi_score)),
+    bdi_t2  = suppressWarnings(as.numeric(t6_bdi_score))
+  ) %>%
+  transmute(
+    id = PatID,
+    arm = factor(
+      as.character(Gruppe),
+      levels = c("Kontrolle", "Hypnose", "Progressive Muskelentspannung"),
+      labels = c("Control", "Hypnosis", "PMR")
+    ),
+    hgsh,
+    cis,
+    bdi_t1,
+    bdi_t2,
+    bdi_change = bdi_t2 - bdi_t1
+  )
+
+# -------------------------
+# 2) Verteilungen (nach Gruppe)
+# -------------------------
+p_dist_hgsh <- dat_plot %>%
+  filter(!is.na(hgsh)) %>%
+  ggplot(aes(x = hgsh)) +
+  geom_histogram(binwidth = 1, boundary = -0.5, closed = "left") +
+  facet_wrap(~ arm) +
+  scale_y_continuous(
+  breaks = function(x) seq(floor(min(x)), ceiling(max(x)), by = 2)
+  )+
+  labs(
+    title = "HGSHS-5:G",
+    x = "Score",
+    y = "Frequency"
+  ) +
+  theme_minimal(base_size = 13)
+
+p_dist_cis <- dat_plot %>%
+  filter(!is.na(cis)) %>%
+  ggplot(aes(x = cis)) +
+  geom_histogram(binwidth = 2) +
+  facet_wrap(~ arm) +
+  labs(
+    title = "CIS",
+    x = "Score",
+    y = "Frequency"
+  ) +
+  theme_minimal(base_size = 13)
+
+# -------------------------
+# 3) Scatterplots (nach Gruppe)
+# -------------------------
+p_scatter_hgsh <- dat_plot %>%
+  filter(!is.na(hgsh), !is.na(bdi_change)) %>%
+  ggplot(aes(x = hgsh, y = bdi_change)) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(method = "lm", se = TRUE) +
+  facet_wrap(~ arm) +
+  labs( 
+    title = "HGSHS-5:G",
+    x = "Baseline score",
+    y = "Δ BDI-II \n(6 weeks - baseline)"
+  ) +
+  theme_minimal(base_size = 13)
+
+p_scatter_cis <- dat_plot %>%
+  filter(!is.na(cis), !is.na(bdi_change)) %>%
+  ggplot(aes(x = cis, y = bdi_change)) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(method = "lm", se = TRUE) +
+  facet_wrap(~ arm) +
+  labs(
+    title = "CIS",
+    x = "Baseline score",
+    y = "Δ BDI-II \n (6 weeks - baseline)"
+  ) +
+  theme_minimal(base_size = 13)
+
+# -------------------------
+# 4) Kombinierte Darstellung
+# -------------------------
+(p_dist_hgsh | p_dist_cis) /
+(p_scatter_hgsh | p_scatter_cis)
+
+
+
+```
+# Korrelationen (Vergleich Power Analyse)
+```{r}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(broom)
+library(knitr)
+library(kableExtra)
+
+# -------------------------
+# Funktion für Korrelation
+# -------------------------
+get_cor <- function(data, x, y) {
+  d <- data %>% filter(!is.na(.data[[x]]), !is.na(.data[[y]]))
+  
+  test <- cor.test(d[[x]], d[[y]], method = "pearson")
+  
+  tibble(
+    N = nrow(d),
+    r = unname(test$estimate),
+    conf.low = test$conf.int[1],
+    conf.high = test$conf.int[2],
+    p = test$p.value
+  )
+}
+
+# -------------------------
+# HGSHS – Gesamt + nach Gruppe
+# -------------------------
+cor_hgsh_total <- get_cor(dat_plot, "hgsh", "bdi_change") %>%
+  mutate(
+    Predictor = "HGSHS-5:G",
+    Group = "Overall"
+  )
+
+cor_hgsh_by_group <- dat_plot %>%
+  group_by(arm) %>%
+  group_modify(~ get_cor(.x, "hgsh", "bdi_change")) %>%
+  mutate(
+    Predictor = "HGSHS-5:G",
+    Group = as.character(arm)
+  ) %>%
+  select(-arm)
+
+# -------------------------
+# CIS – Gesamt + nach Gruppe
+# -------------------------
+cor_cis_total <- get_cor(dat_plot, "cis", "bdi_change") %>%
+  mutate(
+    Predictor = "CIS",
+    Group = "Overall"
+  )
+
+cor_cis_by_group <- dat_plot %>%
+  group_by(arm) %>%
+  group_modify(~ get_cor(.x, "cis", "bdi_change")) %>%
+  mutate(
+    Predictor = "CIS",
+    Group = as.character(arm)
+  ) %>%
+  select(-arm)
+
+# -------------------------
+# Alles zusammenführen
+# -------------------------
+cor_table <- bind_rows(
+  cor_hgsh_total,
+  cor_hgsh_by_group,
+  cor_cis_total,
+  cor_cis_by_group
+) %>%
+  mutate(
+    r = round(r, 3),
+    conf.low = round(conf.low, 3),
+    conf.high = round(conf.high, 3),
+    p = case_when(
+      p < 0.001 ~ "<0.001",
+      TRUE ~ sprintf("%.3f", p)
+    )
+  ) %>%
+  select(
+    Predictor,
+    Group,
+    N,
+    r,
+    `95% CI (low)` = conf.low,
+    `95% CI (high)` = conf.high,
+    p
+  )
+
+# -------------------------
+# Tabelle ausgeben
+# -------------------------
+cor_table %>%
+  kbl(
+    caption = "Correlation between baseline suggestibility (HGSHS-5:G and CIS) and change in depressive symptoms (BDI-II) from baseline to 6 weeks",
+    align = "lcccccc"
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "condensed"))
+```
